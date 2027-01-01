@@ -1,0 +1,12 @@
+## Interface: 16001
+## Title: Layerless Bridge
+## Notes: Shows cross-layer listings from Layerless LFG directly inside LFG Forever's group finder window.
+## Author: Community Bridge
+## Version: 1.0.0
+## Category: Group Finder
+## Dependencies: LayerlessLFG, LFGForever
+## SavedVariables: LayerlessBridgeDB
+
+Listener.lua
+Bridge.lua
+Settings.lua

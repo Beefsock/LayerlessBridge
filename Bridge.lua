@@ -1,0 +1,951 @@
+-- LayerlessBridge: shows LayerlessLFG cross-layer listings directly
+-- inside LFG Forever without modifying either addon or tainting Blizzard UI.
+local _, ns = ...
+local Listener = ns.Listener
+local plain = ns.plain
+local strip = ns.strip
+
+local Bridge = {
+	attached = false,
+	remoteCount = 0,
+	lastRemoteSig = nil,
+	lastLocal = nil,
+	askedRemote = {},
+	injected = setmetatable({}, { __mode = "k" }),
+	lastAction = 0,
+}
+ns.Bridge = Bridge
+
+local ROW_TEMPLATE = "LFGBrowseSearchEntryTemplate"
+local DIVIDER_GROUP = "group"
+local DIVIDER_SOLO = "solo"
+local OTHER_COLOR = "|cffb48cff"
+local RULESETS = { P = "PVP", N = "PVE", X = "RPPVP", R = "RP" }
+local RULESET_ORDER = { "P", "N", "X", "R" }
+ns.OTHER_COLOR = OTHER_COLOR
+ns.RULESETS = RULESETS
+ns.RULESET_ORDER = RULESET_ORDER
+local INSTANCE_CATEGORIES = { [2] = true, [114] = true }
+local ROLE_SLOTS_BY_SIZE = {
+	[5]  = { TANK = 1, HEALER = 1, DAMAGER = 3 },
+	[10] = { TANK = 2, HEALER = 2, DAMAGER = 6 },
+	[20] = { TANK = 2, HEALER = 4, DAMAGER = 14 },
+	[40] = { TANK = 3, HEALER = 8, DAMAGER = 29 },
+}
+local DEFAULT_ROLE_SLOTS = ROLE_SLOTS_BY_SIZE[5]
+
+local PLAYSTYLE_KEYS = {}
+if Enum and Enum.LFGEntryGeneralPlaystyle then
+	local P = Enum.LFGEntryGeneralPlaystyle
+	PLAYSTYLE_KEYS = {
+		{ key = "Learning",   value = P.Learning },
+		{ key = "FunRelaxed", value = P.FunRelaxed },
+		{ key = "FunSerious", value = P.FunSerious },
+		{ key = "Expert",     value = P.Expert },
+	}
+end
+
+local GROUP_CRITERIA = {
+	{ field = "tankAvailable",   role = "T", available = true },
+	{ field = "healerAvailable", role = "H", available = true },
+	{ field = "damageAvailable", role = "D", available = true },
+	{ field = "hasTank",         role = "T", available = false },
+	{ field = "hasHealer",       role = "H", available = false },
+}
+
+local function db()
+	LayerlessBridgeDB = LayerlessBridgeDB or { enabled = true }
+	if LayerlessBridgeDB.enabled == nil then LayerlessBridgeDB.enabled = true end
+	if LayerlessBridgeDB.showMinimap == nil then LayerlessBridgeDB.showMinimap = true end
+	if LayerlessBridgeDB.showBadge == nil then LayerlessBridgeDB.showBadge = true end
+	if LayerlessBridgeDB.minimapAngle == nil then LayerlessBridgeDB.minimapAngle = 195 end
+	return LayerlessBridgeDB
+end
+ns.db = db
+
+function Bridge.Enabled()
+	return db().enabled == true
+end
+
+local function activateLayerless(code)
+	_G.LayerlessLFGDB = _G.LayerlessLFGDB or {}
+	if code then _G.LayerlessLFGDB.ruleset = code end
+	if not _G.LayerlessLFGDB.ruleset then return false end
+	if not Listener.LayerlessEnabled() then
+		_G.LayerlessLFGDB.enabled = false
+		if SlashCmdList and SlashCmdList.LAYERLESSLFG then
+			SlashCmdList.LAYERLESSLFG("on")
+		else
+			_G.LayerlessLFGDB.enabled = true
+		end
+	end
+	Bridge.linkStart = GetTime()
+	return true
+end
+
+local function deactivateLayerless()
+	Bridge.linkStart = nil
+	if not Listener.LayerlessEnabled() then return end
+	if SlashCmdList and SlashCmdList.LAYERLESSLFG then
+		SlashCmdList.LAYERLESSLFG("off")
+	elseif type(_G.LayerlessLFGDB) == "table" then
+		_G.LayerlessLFGDB.enabled = false
+	end
+end
+
+------------------------------------------------------------------ helpers --
+local function tell(name)
+	local fn = (ChatFrameUtil and ChatFrameUtil.SendTell) or ChatFrame_SendTell
+	if fn and name then fn(name) end
+end
+
+local function canInvite()
+	if plain(IsInGroup()) ~= true then return true end
+	return plain(UnitIsGroupLeader("player")) == true
+		or plain(UnitIsGroupAssistant("player")) == true
+end
+
+local function canOnlySuggestInvite()
+	if plain(IsInGroup()) ~= true then return false end
+	return plain(UnitIsGroupLeader("player")) == false
+		and plain(UnitIsGroupAssistant("player")) == false
+end
+
+local function invitePlayer(name)
+	if not name then return end
+	if canOnlySuggestInvite() and C_PartyInfo and C_PartyInfo.IsPartyFull
+		and plain(C_PartyInfo.IsPartyFull()) == true then
+		if DEFAULT_CHAT_FRAME then
+			DEFAULT_CHAT_FRAME:AddMessage(ERR_PARTY_FULL or "Your party is full.", 1, 1, 0)
+		end
+		return
+	end
+	if C_PartyInfo and C_PartyInfo.InviteUnit then
+		C_PartyInfo.InviteUnit(name)
+	elseif InviteUnit then
+		InviteUnit(name)
+	end
+end
+
+local function classToken(classID)
+	local _, token = GetClassInfo(classID or 0)
+	return token
+end
+
+local activityInfoCache = {}
+local function getActivityInfo(id)
+	if activityInfoCache[id] ~= nil then return activityInfoCache[id] or nil end
+	if not (C_LFGList and C_LFGList.GetActivityInfoTable) then return nil end
+	local ok, info = pcall(C_LFGList.GetActivityInfoTable, id)
+	if ok and type(info) == "table" then
+		activityInfoCache[id] = info
+		return info
+	end
+	activityInfoCache[id] = false
+	return nil
+end
+
+local function activityName(id)
+	local info = getActivityInfo(id)
+	if info then
+		local name = (LFGUtil_GetActivityInfoName and LFGUtil_GetActivityInfoName(info)) or info.fullName
+		if type(name) == "string" and name ~= "" then return name end
+	end
+	return "Activity " .. tostring(id)
+end
+
+local function activityCategory(id)
+	local info = getActivityInfo(id)
+	return (info and info.categoryID) or 0
+end
+
+local function roleSlotsFor(activityID)
+	local info = getActivityInfo(activityID)
+	if not info then return nil end
+	if INSTANCE_CATEGORIES[info.categoryID] and info.maxNumPlayers and info.maxNumPlayers > 0 then
+		return ROLE_SLOTS_BY_SIZE[info.maxNumPlayers] or DEFAULT_ROLE_SLOTS
+	end
+	return DEFAULT_ROLE_SLOTS
+end
+
+local function getPlaystyleString(style)
+	if not style or style <= 0 or not GetGeneralPlaystyleString then return "" end
+	local ok, s = pcall(GetGeneralPlaystyleString, style)
+	return (ok and type(s) == "string") and s or ""
+end
+
+local function playClick()
+	if PlaySound and SOUNDKIT and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON then
+		PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+	end
+end
+
+------------------------------------------------------------------ filters --
+local function matchesSearch(l, filterPanel)
+	if not filterPanel then return true end
+	local selected = filterPanel.selectedActivityIDs
+	if type(selected) == "table" and #selected > 0 then
+		for _, id in ipairs(selected) do
+			if id == l.activityID then return true end
+		end
+		return false
+	end
+	local cat = filterPanel.selectedCategoryID or 0
+	if cat > 0 then return activityCategory(l.activityID) == cat end
+	return true
+end
+
+local function matchesPlaystyle(l, playstyles)
+	if type(playstyles) ~= "table" or #PLAYSTYLE_KEYS == 0 then return true end
+	local ticked = 0
+	for _, entry in ipairs(PLAYSTYLE_KEYS) do
+		if playstyles[entry.key] then ticked = ticked + 1 end
+	end
+	if ticked == 0 or ticked == #PLAYSTYLE_KEYS then return true end
+	local style = l.style or 0
+	if style <= 0 or getPlaystyleString(style) == "" then return true end
+	for _, entry in ipairs(PLAYSTYLE_KEYS) do
+		if entry.value == style then return playstyles[entry.key] == true end
+	end
+	return false
+end
+
+local function matchesSoloFilters(l, filters)
+	if type(filters) ~= "table" then return true end
+	local roles = filters.playerRoles
+	if type(roles) == "table" then
+		local anyRole = roles.tank or roles.healer or roles.dps
+		local allRoles = roles.tank and roles.healer and roles.dps
+		if anyRole and not allRoles then
+			local t, h, d = Listener.ParseRoles(l.roles)
+			-- Fail open if relayed solo player has unknown roles ("0.0.0").
+			if (t + h + d) > 0 and not ((roles.tank and t > 0) or (roles.healer and h > 0) or (roles.dps and d > 0)) then
+				return false
+			end
+		end
+	end
+	local classes = filters.playerClasses
+	if type(classes) == "table" then
+		local anyChecked = false
+		for _, checked in pairs(classes) do
+			if checked then anyChecked = true break end
+		end
+		if anyChecked then
+			local token = classToken(l.classID)
+			if token and classes[token] ~= true then return false end
+		end
+	end
+	local levels = filters.playerLevels
+	if type(levels) == "table" and (l.level or 0) > 0 then
+		local minL, maxL = levels.min or 0, levels.max or 0
+		if minL > 0 and l.level < minL then return false end
+		if maxL > 0 and l.level > maxL then return false end
+	end
+	return matchesPlaystyle(l, filters.playstyles)
+end
+
+local function matchesGroupFilters(l, filters)
+	if type(filters) ~= "table" then return true end
+	local criteria = filters.groupFilters
+	if type(criteria) == "table" then
+		local anyChecked = false
+		for _, rule in ipairs(GROUP_CRITERIA) do
+			if criteria[rule.field] then anyChecked = true break end
+		end
+		if anyChecked then
+			local t, h, d = Listener.ParseRoles(l.roles)
+			local counts = { T = t, H = h, D = d }
+			local slots = nil
+			for _, rule in ipairs(GROUP_CRITERIA) do
+				if criteria[rule.field] then
+					local have = counts[rule.role] or 0
+					if rule.available then
+						if slots == nil then slots = roleSlotsFor(l.activityID) or false end
+						if slots then
+							local maxSlot = (rule.role == "T" and slots.TANK)
+								or (rule.role == "H" and slots.HEALER)
+								or slots.DAMAGER
+							if have >= maxSlot then return false end
+						end
+					elseif have < 1 then
+						return false
+					end
+				end
+			end
+		end
+	end
+	return matchesPlaystyle(l, filters.playstyles)
+end
+
+function Bridge:CollectRemote(localNames)
+	if not (Bridge.Enabled() and Listener.LayerlessEnabled()) then
+		return {}, {}, "off"
+	end
+	local filters = self.listPanel and self.listPanel.filters
+	local me, seen = Listener.me, {}
+	local groups, solos, sig = {}, {}, {}
+
+	for _, l in ipairs(Listener:Sorted()) do
+		if l.name ~= me
+			and not (localNames and localNames[l.name])
+			and not (Listener.localNames and Listener.localNames[l.name])
+			and not seen[l.name]
+			and (l.src == "A" or l.reporter ~= me)
+			and matchesSearch(l, self.filterPanel)
+			and ((l.kind == "S") and matchesSoloFilters(l, filters) or matchesGroupFilters(l, filters))
+		then
+			seen[l.name] = true
+			local nodeData = { lbBridgeRemote = l }
+			if l.kind == "S" then solos[#solos + 1] = nodeData else groups[#groups + 1] = nodeData end
+			sig[#sig + 1] = l.key .. "@" .. math.floor(l.born or 0)
+		end
+	end
+	return groups, solos, table.concat(sig, ",")
+end
+
+-------------------------------------------------------- tooltip & menu ----
+local function showRemoteTooltip(row)
+	local l = row.lbBridgeRemote
+	if not l then return end
+	GameTooltip:SetOwner(row, "ANCHOR_NONE")
+	GameTooltip:SetPoint("TOPLEFT", row, "TOPRIGHT", 8, 38)
+	local token = classToken(l.classID)
+	local c = (token and RAID_CLASS_COLORS and RAID_CLASS_COLORS[token]) or NORMAL_FONT_COLOR
+	GameTooltip:SetText(l.name, c.r, c.g, c.b)
+	if l.level and l.level > 0 then
+		local className = GetClassInfo(l.classID or 0)
+		GameTooltip:AddLine((LEVEL_ABBR or "Lvl") .. " " .. l.level .. (className and (" " .. className) or ""), 1, 1, 1)
+	end
+	local ac = BRIGHTBLUE_FONT_COLOR or NORMAL_FONT_COLOR
+	GameTooltip:AddLine(activityName(l.activityID), ac.r, ac.g, ac.b)
+	local t, h, d = Listener.ParseRoles(l.roles)
+	if l.kind == "G" then
+		GameTooltip:AddLine(string.format(LFG_LIST_TOOLTIP_MEMBERS or "Members: %d (%d/%d/%d)", l.members or 1, t, h, d), 1, 1, 1)
+	end
+	local styleWord = getPlaystyleString(l.style)
+	if styleWord ~= "" then GameTooltip:AddLine(styleWord, 0.85, 0.85, 0.85) end
+	GameTooltip:AddLine(" ")
+	GameTooltip:AddLine(OTHER_COLOR .. "On another layer|r")
+	local age = math.max(0, math.floor(GetTime() - (l.born or GetTime())))
+	if l.src == "A" then
+		GameTooltip:AddLine(string.format("Listed with Layerless LFG · %ds ago", age), 0.7, 0.7, 0.7)
+	else
+		GameTooltip:AddLine(string.format("Seen by %s · %ds ago", l.reporter or "unknown", age), 0.7, 0.7, 0.7)
+	end
+	GameTooltip:AddLine(
+		l.kind == "G"
+			and "Send them a message to ask for an invite. Accept the refresh prompt after joining to move to their layer."
+			or "Invite them like any player; they'll be moved to your layer when they accept the refresh prompt.",
+		0.6, 0.6, 0.6, true
+	)
+	GameTooltip:Show()
+end
+
+local function showRemoteMenu(row)
+	local l = row.lbBridgeRemote
+	if not l or not (MenuUtil and MenuUtil.CreateContextMenu) then return end
+	MenuUtil.CreateContextMenu(nil, function(_, root)
+		root:CreateTitle(l.name)
+		root:CreateButton(SEND_MESSAGE or "Send Message", function() tell(l.name) end)
+		if l.kind == "S" then
+			if canOnlySuggestInvite() then
+				root:CreateButton(SUGGEST_INVITE or "Suggest Invite", function() invitePlayer(l.name) end)
+			else
+				local btn = root:CreateButton(GROUP_INVITE or "Group Invite", function() invitePlayer(l.name) end)
+				if btn and btn.SetEnabled then btn:SetEnabled(canInvite()) end
+			end
+		end
+	end)
+end
+
+-------------------------------------------------------------- row widgets --
+local function createActionButton(row, atlas, tooltipText)
+	local btn = CreateFrame("Button", nil, row, "UIMenuButtonStretchTemplate")
+	btn:SetSize(24, 22)
+	btn.tooltipText = tooltipText
+	btn:Hide()
+	local icon = btn:CreateTexture(nil, "ARTWORK")
+	icon:SetAtlas(atlas)
+	icon:SetSize(13, 13)
+	icon:SetPoint("CENTER", btn, "CENTER", 0, 0)
+	btn.Icon = icon
+	btn:SetHighlightTexture([[Interface\Buttons\UI-Common-MouseHilight]], "ADD")
+	return btn
+end
+
+local function ensureRemoteWidgets(row)
+	if not row.LBBridgeTag then
+		local tag = row:CreateFontString(nil, "ARTWORK", "GameFontDisableLeft")
+		tag:SetHeight(15)
+		tag:SetWordWrap(false)
+		tag:Hide()
+		row.LBBridgeTag = tag
+	end
+	if not row.LBBridgeInvite then
+		local inv = createActionButton(row, "common-button-list-plus", GROUP_INVITE or "Group Invite")
+		inv:SetScript("OnClick", function()
+			local l = row.lbBridgeRemote
+			if not l or GetTime() - Bridge.lastAction < 1.5 then return end
+			Bridge.lastAction = GetTime()
+			playClick()
+			invitePlayer(l.name)
+		end)
+		row.LBBridgeInvite = inv
+	end
+	if not row.LBBridgeAsk then
+		local ask = createActionButton(row, "transmog-icon-chat", "Ask to Join")
+		local check = ask:CreateTexture(nil, "OVERLAY")
+		check:SetAtlas("groupfinder-icon-greencheckmark")
+		check:SetSize(9, 11)
+		check:SetPoint("CENTER", ask.Icon, "BOTTOMRIGHT", -1, 3)
+		check:Hide()
+		ask.Check = check
+		ask:SetScript("OnClick", function(self)
+			local l = row.lbBridgeRemote
+			if not l then return end
+			playClick()
+			Bridge.askedRemote[l.key] = true
+			self.Check:SetShown(true)
+			self.tooltipText = "Ask to Join again"
+			if GameTooltip:IsOwned(self) and self:GetScript("OnEnter") then
+				self:GetScript("OnEnter")(self)
+			end
+			tell(l.name)
+		end)
+		row.LBBridgeAsk = ask
+	end
+	for _, btn in ipairs({ row.LBBridgeInvite, row.LBBridgeAsk }) do
+		btn:ClearAllPoints()
+		if row.LFGFInvite then
+			btn:SetAllPoints(row.LFGFInvite)
+		else
+			btn:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+		end
+	end
+	if not row.LFGFInvite and row.DataDisplay then
+		row.DataDisplay:SetPoint("RIGHT", row.LBBridgeInvite, "LEFT", -2, -1)
+	end
+end
+
+local function onClickWrapper(self, button)
+	if self.lbBridgeRemote then
+		if button == "RightButton" then playClick(); showRemoteMenu(self) end
+		return
+	end
+	if self.lbBridgeOrigClick then return self.lbBridgeOrigClick(self, button) end
+end
+
+local function onEnterWrapper(self)
+	if self.lbBridgeRemote then
+		if self.Selected and not self.Selected:IsShown() and self.Highlight then self.Highlight:Show() end
+		showRemoteTooltip(self)
+		return
+	end
+	if self.lbBridgeOrigEnter then return self.lbBridgeOrigEnter(self) end
+end
+
+local function onLeaveWrapper(self)
+	if self.lbBridgeRemote then
+		if self.Highlight then self.Highlight:Hide() end
+		GameTooltip:Hide()
+		return
+	end
+	if self.lbBridgeOrigLeave then return self.lbBridgeOrigLeave(self) end
+end
+
+local function ensureRowScripts(row)
+	if row:GetScript("OnClick") ~= onClickWrapper then
+		row.lbBridgeOrigClick = row:GetScript("OnClick")
+		row:SetScript("OnClick", onClickWrapper)
+	end
+	if row:GetScript("OnEnter") ~= onEnterWrapper then
+		row.lbBridgeOrigEnter = row:GetScript("OnEnter")
+		row:SetScript("OnEnter", onEnterWrapper)
+	end
+	if row:GetScript("OnLeave") ~= onLeaveWrapper then
+		row.lbBridgeOrigLeave = row:GetScript("OnLeave")
+		row:SetScript("OnLeave", onLeaveWrapper)
+	end
+end
+
+local function hideLFGFOverlays(row)
+	for _, key in ipairs({
+		"LFGFInvite", "LFGFAskToJoin", "LFGFDelist",
+		"LFGFRelation", "LFGFBosses", "LFGFZone", "LFGFPlaystyle",
+		"LFGFNote", "LFGFNoteIcon", "LFGFRatingStrip",
+	}) do
+		if row[key] then row[key]:Hide() end
+	end
+	if row.LFGFClassBadges then
+		for _, badge in ipairs(row.LFGFClassBadges) do badge:Hide() end
+	end
+end
+
+function Bridge:ClearRemoteRow(row)
+	row.lbBridgeRemote = nil
+	if row.LBBridgeTag then row.LBBridgeTag:Hide() end
+	if row.LBBridgeInvite then row.LBBridgeInvite:Hide() end
+	if row.LBBridgeAsk then row.LBBridgeAsk:Hide() end
+end
+
+function Bridge:InitRemoteRow(row, l)
+	row:UnregisterAllEvents()
+	row:SetScript("OnEvent", nil)
+	ensureRowScripts(row)
+	ensureRemoteWidgets(row)
+	hideLFGFOverlays(row)
+
+	row.lbBridgeRemote = l
+	row.resultID, row.isDelisted, row.hasSelf = nil, false, false
+	row:Show()
+
+	local token = classToken(l.classID)
+	local solo = (l.kind == "S")
+	if row.Selected then row.Selected:Hide() end
+	if row.Highlight then row.Highlight:Hide() end
+	if row.NewPlayerFriendlyIcon then row.NewPlayerFriendlyIcon:Hide() end
+	if row.DiscordIcon then row.DiscordIcon:Hide() end
+
+	if solo then
+		row.PartyIcon:Hide()
+		if token then
+			row.ClassIcon:SetAtlas("groupfinder-icon-class-" .. token:lower(), false)
+			row.ClassIcon:SetDesaturated(false)
+			row.ClassIcon:SetAlpha(1)
+			row.ClassIcon:Show()
+		else
+			row.ClassIcon:Hide()
+		end
+		if l.level and l.level > 0 then
+			row.Level:SetFormattedText("%s %s", LEVEL_ABBR or "Lvl", l.level)
+			row.Level:SetPoint("BOTTOMLEFT", row.Name, "BOTTOMRIGHT", 4, 0)
+			row.Level:Show()
+		else
+			row.Level:Hide()
+		end
+		row.Name:ClearAllPoints()
+		row.Name:SetPoint("TOPLEFT", row.PartyIcon, "TOPLEFT", tonumber(row.NameSoloOffsetX) or 5, tonumber(row.NameSoloOffsetY) or 0)
+	else
+		row.PartyIcon:Show()
+		row.ClassIcon:Hide()
+		row.Level:Hide()
+		row.Name:ClearAllPoints()
+		row.Name:SetPoint("TOPLEFT", row.PartyIcon, "TOPRIGHT", tonumber(row.NameGroupOffsetX) or 0, tonumber(row.NameGroupOffsetY) or 0)
+	end
+
+	row.ActivityName:ClearAllPoints()
+	row.ActivityName:SetPoint("TOPLEFT", row.Name, "BOTTOMLEFT", 0, -2)
+
+	local color = (token and RAID_CLASS_COLORS and RAID_CLASS_COLORS[token]) or NORMAL_FONT_COLOR
+	row.Name:SetWidth(0)
+	row.Name:SetText(l.name)
+	row.Name:SetTextColor(color.r, color.g, color.b)
+	local maxW = tonumber(row.NameMaxWidth) or 200
+	local okW, w = pcall(row.Name.GetWidth, row.Name)
+	if okW and type(w) == "number" and w > maxW then row.Name:SetWidth(maxW) end
+	row.Level:SetTextColor(GRAY_FONT_COLOR.r, GRAY_FONT_COLOR.g, GRAY_FONT_COLOR.b)
+
+	row.ActivityName:SetText(activityName(l.activityID))
+	row.ActivityName:SetTextColor(GRAY_FONT_COLOR.r, GRAY_FONT_COLOR.g, GRAY_FONT_COLOR.b)
+
+	local tagText = " | " .. OTHER_COLOR .. "Other layer|r"
+	local styleWord = getPlaystyleString(l.style)
+	if styleWord ~= "" then tagText = tagText .. " | " .. styleWord end
+	row.LBBridgeTag:ClearAllPoints()
+	row.LBBridgeTag:SetPoint("BOTTOMLEFT", row.ActivityName, "BOTTOMRIGHT", 2, 0)
+	row.LBBridgeTag:SetText(tagText)
+	row.LBBridgeTag:SetTextColor(GRAY_FONT_COLOR.r, GRAY_FONT_COLOR.g, GRAY_FONT_COLOR.b)
+	row.LBBridgeTag:Show()
+
+	if solo then
+		row.LBBridgeAsk:Hide()
+		row.LBBridgeInvite:SetShown(canInvite())
+	else
+		row.LBBridgeInvite:Hide()
+		local asked = Bridge.askedRemote[l.key] == true
+		row.LBBridgeAsk.Check:SetShown(asked)
+		row.LBBridgeAsk.tooltipText = asked and "Ask to Join again" or "Ask to Join"
+		row.LBBridgeAsk:Show()
+	end
+
+	local t, h, d = Listener.ParseRoles(l.roles)
+	local displayType = (Enum and Enum.LFGListDisplayType and Enum.LFGListDisplayType.RoleEnumerate) or nil
+	local maxPlayers = 5
+	if LFGBrowseUtil_GetBestDisplayTypeForActivityIDs then
+		local ok, dt, mp = pcall(LFGBrowseUtil_GetBestDisplayTypeForActivityIDs, { l.activityID })
+		if ok and dt then displayType, maxPlayers = dt, mp or maxPlayers end
+	end
+	if Enum and Enum.LFGListDisplayType and displayType == Enum.LFGListDisplayType.Comment then
+		displayType = Enum.LFGListDisplayType.RoleEnumerate
+	end
+	if row.DataDisplay then
+		row.DataDisplay:SetShown(displayType ~= nil)
+		if displayType and LFGBrowseGroupDataDisplay_Update then
+			pcall(LFGBrowseGroupDataDisplay_Update, row.DataDisplay, displayType, maxPlayers,
+				{ TANK = t, HEALER = h, DAMAGER = d, NOROLE = 0 }, false, solo,
+				{ tank = t > 0, healer = h > 0, dps = d > 0 }, "", false)
+		end
+	end
+end
+
+------------------------------------------------------------ data provider --
+local function nodeData(node) return node and (node.GetData and node:GetData() or node.data) end
+local function nodeChildren(node) return (node and (node.GetNodes and node:GetNodes() or node.nodes)) or {} end
+
+local function extractLocal(provider)
+	local out = { top = {}, group = {}, solo = {}, localNames = {} }
+	if not (provider and provider.GetRootNode) then return out end
+	for _, child in ipairs(nodeChildren(provider:GetRootNode())) do
+		local d = nodeData(child)
+		if type(d) == "table" and d.dividerType then
+			local bucket = (d.dividerType == DIVIDER_SOLO) and out.solo or out.group
+			for _, leaf in ipairs(nodeChildren(child)) do
+				local ld = nodeData(leaf)
+				if type(ld) == "table" and not ld.lbBridgeRemote then
+					bucket[#bucket + 1] = ld
+					if ld.resultID and C_LFGList and C_LFGList.GetSearchResultInfo then
+						local ok, info = pcall(C_LFGList.GetSearchResultInfo, ld.resultID)
+						local leader = ok and type(info) == "table" and strip(info.leaderName)
+						if leader then out.localNames[leader] = true end
+					end
+				end
+			end
+		elseif type(d) == "table" and not d.lbBridgeRemote then
+			out.top[#out.top + 1] = d
+		end
+	end
+	return out
+end
+
+local function buildMergedProvider(localSnap, remoteGroups, remoteSolos, collapsedByDivider)
+	local dp = CreateTreeDataProvider()
+	for _, d in ipairs(localSnap.top) do dp:Insert(d) end
+
+	local function insertSection(dividerType, locals, remotes)
+		if #locals == 0 and #remotes == 0 then return end
+		local sub = dp:Insert({ dividerType = dividerType })
+		for _, d in ipairs(locals) do sub:Insert(d) end
+		for _, d in ipairs(remotes) do sub:Insert(d) end
+		local collapsed = collapsedByDivider and collapsedByDivider[dividerType] == true
+		if TreeDataProviderConstants then
+			sub:SetCollapsed(collapsed, TreeDataProviderConstants.RetainChildCollapse, TreeDataProviderConstants.SkipInvalidation)
+		elseif collapsed then
+			sub:SetCollapsed(true)
+		end
+	end
+
+	insertSection(DIVIDER_GROUP, localSnap.group, remoteGroups)
+	insertSection(DIVIDER_SOLO, localSnap.solo, remoteSolos)
+	return dp
+end
+
+function Bridge:UpdateToggleLabel()
+	local on = Bridge.Enabled() and (Listener.LayerlessEnabled() or self.switching == true)
+	local count = self.remoteCount or 0
+	if self.toggleLabel then
+		self.toggleLabel:SetText((on and count > 0) and ("Layerless LFG link " .. OTHER_COLOR .. "+" .. count .. "|r") or "Layerless LFG link")
+	end
+	if self.toggle then self.toggle:SetChecked(on) end
+	if self.onStateChanged then self.onStateChanged() end
+end
+
+function Bridge:ApplyFromCache(force)
+	if not self.attached or not self.lastLocal then return end
+	local panel = self.listPanel
+	if not panel or (panel.SearchingSpinner and panel.SearchingSpinner:IsShown()) or panel.listingsHidden then return end
+	local remoteGroups, remoteSolos, sig = self:CollectRemote(self.lastLocal.localNames)
+	if not force and sig == self.lastRemoteSig then
+		self:UpdateToggleLabel()
+		return
+	end
+	self.lastRemoteSig = sig
+	self.remoteCount = #remoteGroups + #remoteSolos
+
+	local merged = buildMergedProvider(self.lastLocal, remoteGroups, remoteSolos, panel.collapsedByDivider)
+	self.injected[merged] = true
+	if panel.NoResultsFound then
+		panel.NoResultsFound:SetShown(merged:IsEmpty())
+	end
+	self.origSetDataProvider(panel.ScrollBox, merged, ScrollBoxConstants and ScrollBoxConstants.RetainScrollPosition)
+	self:UpdateToggleLabel()
+end
+
+------------------------------------------------------------------ toggle UI --
+local function switchRuleset(code)
+	if not RULESETS[code] then return end
+	local was = Listener.LayerlessEnabled()
+	_G.LayerlessLFGDB = _G.LayerlessLFGDB or {}
+	db().enabled = true
+	Bridge.switching = false
+	if was then deactivateLayerless() end
+	_G.LayerlessLFGDB.ruleset = code
+	activateLayerless(code)
+	playClick()
+	Bridge:UpdateToggleLabel()
+	Bridge:ApplyFromCache(true)
+end
+Bridge.SwitchRuleset = switchRuleset
+
+function Bridge.SetAllLayersEnabled(want, owner)
+	if want then
+		if not Listener.Ruleset() and owner then
+			askRuleset(owner)
+			return false
+		end
+		db().enabled = true
+		activateLayerless()
+	else
+		db().enabled = false
+		deactivateLayerless()
+	end
+	playClick()
+	Bridge:UpdateToggleLabel()
+	Bridge:ApplyFromCache(true)
+	return true
+end
+
+local function hideBlizzardToggle()
+	local f = _G.LFGBrowseFrame
+	if not (f and f.GetChildren) then return end
+	for _, child in ipairs({ f:GetChildren() }) do
+		if not child.lbBridgeHidden and child.GetObjectType and child:GetObjectType() == "CheckButton" then
+			local lbl = child.Text or child.text
+			local txt = lbl and lbl.GetText and plain(lbl:GetText())
+			if type(txt) == "string" and txt:find("^All layers") then
+				child.lbBridgeHidden = true
+				child:Hide()
+				hooksecurefunc(child, "Show", function(self) self:Hide() end)
+			end
+		end
+	end
+end
+
+local function askRuleset(owner)
+	if not (MenuUtil and MenuUtil.CreateContextMenu) then return end
+	MenuUtil.CreateContextMenu(owner, function(_, root)
+		root:CreateTitle("Which ruleset are you playing on?")
+		for _, code in ipairs(RULESET_ORDER) do
+			root:CreateButton(RULESETS[code], function()
+				switchRuleset(code)
+			end)
+		end
+	end)
+end
+
+local function showToggleTooltip(btn)
+	GameTooltip:SetOwner(btn, "ANCHOR_TOPLEFT")
+	GameTooltip:SetText("Layerless LFG link")
+	GameTooltip:AddLine("Shows cross-layer groups and players from Layerless LFG directly inside LFG Forever.", 1, 1, 1, true)
+	local ruleset = Listener.Ruleset()
+	if ruleset then
+		GameTooltip:AddLine(" ")
+		GameTooltip:AddDoubleLine("Ruleset", RULESETS[ruleset] or ruleset, 0.8, 0.8, 0.8, 1, 1, 1)
+		GameTooltip:AddDoubleLine("Other layers shown", tostring(Bridge.remoteCount or 0), 0.8, 0.8, 0.8, 1, 1, 1)
+	else
+		GameTooltip:AddLine(" ")
+		GameTooltip:AddLine("Click to pick your ruleset and enable cross-layer listings.", 1, 0.82, 0, true)
+	end
+	GameTooltip:Show()
+end
+
+local function createToggle(frame)
+	local content = frame.Content or frame
+	local toggle = CreateFrame("CheckButton", nil, content, "UICheckButtonTemplate")
+	toggle:SetSize(22, 22)
+	toggle:SetPoint("BOTTOMLEFT", content, "BOTTOMLEFT", 8, 3)
+	toggle:SetFrameLevel(content:GetFrameLevel() + 10)
+	toggle:SetChecked(Bridge.Enabled() and Listener.LayerlessEnabled())
+
+	local label = toggle.Text or toggle.text
+	if not label then
+		label = toggle:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		label:SetPoint("LEFT", toggle, "RIGHT", 2, 0)
+	end
+	label:SetFontObject("GameFontNormalSmall")
+	label:SetText("Layerless LFG link")
+
+	toggle:SetScript("OnClick", function(btn)
+		local want = btn:GetChecked() and true or false
+		if want then
+			btn:SetChecked(false)
+			askRuleset(btn)
+			return
+		end
+		db().enabled = false
+		deactivateLayerless()
+		playClick()
+		Bridge:UpdateToggleLabel()
+		Bridge:ApplyFromCache(true)
+	end)
+	toggle:SetScript("OnEnter", showToggleTooltip)
+	toggle:SetScript("OnLeave", GameTooltip_Hide)
+
+	Bridge.toggle = toggle
+	Bridge.toggleLabel = label
+end
+
+------------------------------------------------------------------ attaching --
+local function tryAttach()
+	if Bridge.attached then return true end
+	local frame = _G.LFGForeverFrame
+	local panel = frame and frame.Content and frame.Content.ListPanel
+	local scrollBox = panel and panel.ScrollBox
+	local view = scrollBox and scrollBox.GetView and scrollBox:GetView()
+	if not (view and view.elementFactory and view.SetElementFactory) then return false end
+
+	Bridge.attached = true
+	Bridge.frame = frame
+	Bridge.listPanel = panel
+	Bridge.filterPanel = frame.Content.FilterPanel
+
+	local origFactory = view.elementFactory
+	view:SetElementFactory(function(factory, elementData)
+		local d = elementData and elementData.data
+		if type(d) == "table" and d.lbBridgeRemote then
+			factory(ROW_TEMPLATE, function(row) Bridge:InitRemoteRow(row, d.lbBridgeRemote) end)
+			return
+		end
+		local function wrappedFactory(template, initializer)
+			return factory(template, function(row, ...)
+				if row and row.lbBridgeRemote then Bridge:ClearRemoteRow(row) end
+				if initializer then return initializer(row, ...) end
+			end)
+		end
+		return origFactory(wrappedFactory, elementData)
+	end)
+
+	local origExtent = view.elementExtentCalculator
+	if view.SetElementExtentCalculator then
+		view:SetElementExtentCalculator(function(dataIndex, elementData)
+			local d = elementData and elementData.data
+			if type(d) == "table" and d.lbBridgeRemote then
+				return (view.GetTemplateExtent and view:GetTemplateExtent(ROW_TEMPLATE)) or 52
+			end
+			if origExtent then return origExtent(dataIndex, elementData) end
+			return (view.GetTemplateExtent and view:GetTemplateExtent(ROW_TEMPLATE)) or 52
+		end)
+	end
+
+	local origSet = scrollBox.SetDataProvider
+	Bridge.origSetDataProvider = origSet
+	scrollBox.SetDataProvider = function(self, provider, retain)
+		if Bridge.injected[provider] then return origSet(self, provider, retain) end
+		if (panel.SearchingSpinner and panel.SearchingSpinner:IsShown()) or panel.listingsHidden then
+			Bridge.lastLocal, Bridge.lastRemoteSig, Bridge.remoteCount = nil, nil, 0
+			Bridge:UpdateToggleLabel()
+			return origSet(self, provider, retain)
+		end
+		local localSnap = extractLocal(provider)
+		Bridge.lastLocal = localSnap
+		local remoteGroups, remoteSolos, sig = Bridge:CollectRemote(localSnap.localNames)
+		Bridge.lastRemoteSig = sig
+		Bridge.remoteCount = #remoteGroups + #remoteSolos
+		if #remoteGroups == 0 and #remoteSolos == 0 then
+			Bridge:UpdateToggleLabel()
+			return origSet(self, provider, retain)
+		end
+		local merged = buildMergedProvider(localSnap, remoteGroups, remoteSolos, panel.collapsedByDivider)
+		Bridge.injected[merged] = true
+		if panel.NoResultsFound then panel.NoResultsFound:Hide() end
+		Bridge:UpdateToggleLabel()
+		return origSet(self, merged, retain)
+	end
+
+	createToggle(frame)
+
+	frame:HookScript("OnShow", function()
+		if Bridge.lastLocal then Bridge:ApplyFromCache(true) else Bridge:UpdateToggleLabel() end
+	end)
+
+	local existing = scrollBox.GetDataProvider and scrollBox:GetDataProvider()
+	if existing and not panel.listingsHidden and not (panel.SearchingSpinner and panel.SearchingSpinner:IsShown()) then
+		Bridge.lastLocal = extractLocal(existing)
+		Bridge:ApplyFromCache(true)
+	else
+		Bridge:UpdateToggleLabel()
+	end
+	return true
+end
+
+local refreshPending = false
+Listener.onChanged = function()
+	if refreshPending or not Bridge.attached or not (Bridge.frame and Bridge.frame:IsVisible()) then return end
+	refreshPending = true
+	C_Timer.After(0.4, function()
+		refreshPending = false
+		if Bridge.frame and Bridge.frame:IsVisible() and Bridge.lastLocal then
+			Bridge:ApplyFromCache(false)
+		end
+	end)
+end
+
+local watch = CreateFrame("Frame")
+watch:RegisterEvent("PLAYER_ENTERING_WORLD")
+watch:RegisterEvent("ADDON_LOADED")
+watch:SetScript("OnEvent", function(_, event, name)
+	if event == "ADDON_LOADED" then
+		if name == "Blizzard_GroupFinder_VanillaStyle" then
+			C_Timer.After(0, hideBlizzardToggle)
+			C_Timer.After(0.5, function()
+				hideBlizzardToggle()
+				if _G.LFGBrowseFrame and not _G.LFGBrowseFrame.lbBridgeHooked then
+					_G.LFGBrowseFrame.lbBridgeHooked = true
+					_G.LFGBrowseFrame:HookScript("OnShow", hideBlizzardToggle)
+				end
+			end)
+		end
+		return
+	end
+	hideBlizzardToggle()
+	if _G.LFGBrowseFrame and not _G.LFGBrowseFrame.lbBridgeHooked then
+		_G.LFGBrowseFrame.lbBridgeHooked = true
+		_G.LFGBrowseFrame:HookScript("OnShow", hideBlizzardToggle)
+	end
+	if Bridge.Enabled() and Listener.Ruleset() and not Listener.LayerlessEnabled() then
+		C_Timer.After(1, activateLayerless)
+	end
+	if tryAttach() then return end
+	if not Bridge.watchTicker and C_Timer and C_Timer.NewTicker then
+		Bridge.watchTicker = C_Timer.NewTicker(0.25, function()
+			if tryAttach() and Bridge.watchTicker then
+				Bridge.watchTicker:Cancel()
+				Bridge.watchTicker = nil
+			end
+		end)
+	end
+end)
+
+------------------------------------------------------------------- slash --
+SLASH_LAYERLESSBRIDGE1 = "/layerlessbridge"
+SLASH_LAYERLESSBRIDGE2 = "/llfgbridge"
+SlashCmdList.LAYERLESSBRIDGE = function(msg)
+	msg = (msg or ""):lower():gsub("^%s+", "")
+	local function out(...) print("|cffb48cffLayerless Bridge:|r", ...) end
+	if msg == "on" or msg == "off" then
+		db().enabled = (msg == "on")
+		if msg == "on" then activateLayerless() else deactivateLayerless() end
+		Bridge:ApplyFromCache(true)
+		out("All layers " .. (db().enabled and "on" or "off") .. ".")
+	elseif msg == "list" then
+		local items = Listener:Sorted()
+		out(string.format("%d listing(s):", #items))
+		for i = 1, #items do
+			local l = items[i]
+			local age = math.max(0, math.floor(GetTime() - (l.born or GetTime())))
+			out(string.format("  %s - %s (%ds ago)", l.name, activityName(l.activityID), age))
+		end
+	elseif msg == "minimap" then
+		db().showMinimap = not db().showMinimap
+		if Bridge.UpdateMinimapVisibility then Bridge.UpdateMinimapVisibility() end
+		out("minimap button " .. (db().showMinimap and "shown" or "hidden") .. ".")
+	elseif msg == "settings" or msg == "config" then
+		if Bridge.ToggleSettings then Bridge.ToggleSettings() end
+	else
+		local ruleset = Listener.Ruleset()
+		out(string.format("enabled=%s attached=%s llfg=%s ruleset=%s cached=%d shown=%d",
+			tostring(Bridge.Enabled()), tostring(Bridge.attached),
+			tostring(Listener.LayerlessEnabled()), tostring(ruleset and RULESETS[ruleset] or "none"),
+			Listener:Count(), Bridge.remoteCount or 0))
+		out("/layerlessbridge on | off | list | minimap | settings")
+	end
+end
