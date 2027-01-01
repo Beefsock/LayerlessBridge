@@ -20,6 +20,7 @@ local ROW_TEMPLATE = "LFGBrowseSearchEntryTemplate"
 local DIVIDER_GROUP = "group"
 local DIVIDER_SOLO = "solo"
 local OTHER_COLOR = "|cffb48cff"
+local COUNT_COLOR = "|cffffff00"
 local RULESETS = { P = "PVP", N = "PVE", X = "RPPVP", R = "RP" }
 local RULESET_ORDER = { "P", "N", "X", "R" }
 ns.OTHER_COLOR = OTHER_COLOR
@@ -726,7 +727,7 @@ function Bridge:UpdateToggleLabel()
 	local on = Bridge.Enabled() and (Listener.LayerlessEnabled() or self.switching == true)
 	local count = self.remoteCount or 0
 	if self.toggleLabel then
-		self.toggleLabel:SetText((on and count > 0) and ("Layerless LFG link " .. OTHER_COLOR .. "+" .. count .. "|r") or "Layerless LFG link")
+		self.toggleLabel:SetText((on and count > 0) and ("Layerless LFG link " .. COUNT_COLOR .. "+" .. count .. "|r") or "Layerless LFG link")
 	end
 	if self.toggle then self.toggle:SetChecked(on) end
 	if self.onStateChanged then self.onStateChanged() end
