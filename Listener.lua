@@ -319,8 +319,23 @@ end
 
 frame:SetScript("OnEvent", function(_, event, ...)
 	if event == "ADDON_LOADED" then
-		if (...) == "LayerlessBridge" and C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
-			pcall(C_ChatInfo.RegisterAddonMessagePrefix, PREFIX)
+		if (...) == "LayerlessBridge" then
+			if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
+				pcall(C_ChatInfo.RegisterAddonMessagePrefix, PREFIX)
+			end
+			-- Our "Q" pull pings whisper roster names; hide the "player not
+			-- found" spam for names that turn out to be stale, same as
+			-- Layerless LFG does for its own gossip peers.
+			local addFilter = ChatFrame_AddMessageEventFilter or (ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter)
+			local notFound = ERR_CHAT_PLAYER_NOT_FOUND_S
+			if addFilter and type(notFound) == "string" then
+				local p = notFound:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"):gsub("%%%%s", "(.+)")
+				addFilter("CHAT_MSG_SYSTEM", function(_, _, msg)
+					local who = type(msg) == "string" and msg:match("^" .. p .. "$")
+					if who and Listener.peers[who] then return true end
+					return false
+				end)
+			end
 		end
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		Listener.me = playerName()

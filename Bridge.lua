@@ -103,6 +103,7 @@ end
 
 local function deactivateLayerless()
 	Bridge.linkStart = nil
+	Listener.lastHeard = nil
 	if Bridge.pullTicker then
 		Bridge.pullTicker:Cancel()
 		Bridge.pullTicker = nil
@@ -706,6 +707,7 @@ local function switchRuleset(code)
 	Bridge.switching = false
 	if was then deactivateLayerless() end
 	_G.LayerlessLFGDB.ruleset = code
+	Listener:Wipe()
 	activateLayerless(code)
 	playClick()
 	Bridge:UpdateToggleLabel()
@@ -977,9 +979,10 @@ SlashCmdList.LAYERLESSBRIDGE = function(msg)
 		local panel = frame and frame.Content and frame.Content.ListPanel
 		local scrollBox = panel and panel.ScrollBox
 		local view = scrollBox and scrollBox.GetView and scrollBox:GetView()
-		out(string.format("frame=%s panel=%s scrollBox=%s view=%s factory=%s",
+		out(string.format("frame=%s panel=%s scrollBox=%s view=%s factory=%s peers=%d",
 			tostring(frame ~= nil), tostring(panel ~= nil), tostring(scrollBox ~= nil),
-			tostring(view ~= nil), tostring(view ~= nil and view.elementFactory ~= nil and view.SetElementFactory ~= nil)))
+			tostring(view ~= nil), tostring(view ~= nil and view.elementFactory ~= nil and view.SetElementFactory ~= nil),
+			#Listener:RosterNames()))
 		out("/layerlessbridge on | off | list | minimap | settings")
 	end
 end
