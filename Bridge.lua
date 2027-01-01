@@ -303,6 +303,11 @@ function Bridge:CollectRemote(localNames)
 	if not (Bridge.Enabled() and Listener.LayerlessEnabled()) then
 		return {}, {}, "off"
 	end
+	local ruleset = Listener.Ruleset()
+	if ruleset ~= Bridge.seenRuleset then
+		Bridge.seenRuleset = ruleset
+		Listener:Wipe()
+	end
 	local filters = self.listPanel and self.listPanel.filters
 	local me, seen = Listener.me, {}
 	local groups, solos, sig = {}, {}, {}

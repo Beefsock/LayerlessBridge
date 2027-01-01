@@ -218,6 +218,12 @@ function Listener:Prune(now)
 	return changed
 end
 
+function Listener:Wipe()
+	self.items = {}
+	self.tomb = {}
+	self.lastHeard = nil
+end
+
 function Listener:Count()
 	local n = 0
 	for _ in pairs(self.items) do n = n + 1 end
