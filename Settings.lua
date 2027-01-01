@@ -251,7 +251,6 @@ local function updateSettingsPanel()
 	end
 	settingsFrame.RulesetVal:SetText(ruleset and (OTHER_COLOR .. (RULESETS[ruleset] or ruleset) .. "|r") or "|cffffcc44Not set|r")
 	settingsFrame.CachedVal:SetText(tostring(Listener:Count()))
-	settingsFrame.ShownVal:SetText(tostring(Bridge.remoteCount or 0))
 
 	settingsFrame.LinkCheck:SetChecked(on)
 
@@ -294,7 +293,7 @@ end
 local function buildSettingsFrame()
 	if settingsFrame then return settingsFrame end
 	local f = CreateFrame("Frame", "LayerlessBridgeSettingsFrame", UIParent)
-	f:SetSize(344, 300)
+	f:SetSize(344, 288)
 	f:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
 	f:SetFrameStrata("DIALOG")
 	f:SetToplevel(true)
@@ -324,7 +323,7 @@ local function buildSettingsFrame()
 	local statusBox = CreateFrame("Frame", nil, content, "InsetFrameTemplate")
 	statusBox:SetPoint("TOPLEFT", content, "TOPLEFT", 10, -64)
 	statusBox:SetPoint("TOPRIGHT", content, "TOPRIGHT", -10, -64)
-	statusBox:SetHeight(108)
+	statusBox:SetHeight(96)
 
 	local sTitle = statusBox:CreateFontString(nil, "ARTWORK", "GameFontNormal")
 	sTitle:SetPoint("TOPLEFT", statusBox, "TOPLEFT", 12, -10)
@@ -340,7 +339,6 @@ local function buildSettingsFrame()
 
 	f.RulesetVal = makeStatRow(statusBox, "Ruleset", -56)
 	f.CachedVal  = makeStatRow(statusBox, "Cross-layer listings", -73)
-	f.ShownVal   = makeStatRow(statusBox, "Shown in LFG Forever", -90)
 
 	-- Controls card.
 	local ctrlBox = CreateFrame("Frame", nil, content, "InsetFrameTemplate")
