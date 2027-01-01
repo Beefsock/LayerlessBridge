@@ -323,7 +323,9 @@ end
 
 frame:SetScript("OnEvent", function(_, event, ...)
 	if event == "ADDON_LOADED" then
-		if (...) == "LayerlessBridge" then
+		local addonName = (...)
+		if type(addonName) == "string"
+			and (addonName == "LayerlessBridge" or addonName:sub(1, 16) == "LayerlessBridge-") then
 			if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
 				pcall(C_ChatInfo.RegisterAddonMessagePrefix, PREFIX)
 			end
