@@ -946,6 +946,13 @@ SlashCmdList.LAYERLESSBRIDGE = function(msg)
 			tostring(Bridge.Enabled()), tostring(Bridge.attached),
 			tostring(Listener.LayerlessEnabled()), tostring(ruleset and RULESETS[ruleset] or "none"),
 			Listener:Count(), Bridge.remoteCount or 0))
+		local frame = _G.LFGForeverFrame
+		local panel = frame and frame.Content and frame.Content.ListPanel
+		local scrollBox = panel and panel.ScrollBox
+		local view = scrollBox and scrollBox.GetView and scrollBox:GetView()
+		out(string.format("frame=%s panel=%s scrollBox=%s view=%s factory=%s",
+			tostring(frame ~= nil), tostring(panel ~= nil), tostring(scrollBox ~= nil),
+			tostring(view ~= nil), tostring(view ~= nil and view.elementFactory ~= nil and view.SetElementFactory ~= nil)))
 		out("/layerlessbridge on | off | list | minimap | settings")
 	end
 end
