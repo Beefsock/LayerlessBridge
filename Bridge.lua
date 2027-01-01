@@ -766,7 +766,7 @@ function Bridge:UpdateToggleLabel()
 	local on = Bridge.Enabled() and (Listener.LayerlessEnabled() or self.switching == true)
 	local count = self.remoteCount or 0
 	if self.toggleLabel then
-		self.toggleLabel:SetText((on and count > 0) and ("Layerless LFG link " .. COUNT_COLOR .. "+" .. count .. "|r") or "Layerless LFG link")
+		self.toggleLabel:SetText((on and count > 0) and ("Layerless Bridge " .. COUNT_COLOR .. "+" .. count .. "|r") or "Layerless Bridge")
 	end
 	if self.toggle then self.toggle:SetChecked(on) end
 	if self.onStateChanged then self.onStateChanged() end
@@ -858,7 +858,7 @@ end
 
 local function showToggleTooltip(btn)
 	GameTooltip:SetOwner(btn, "ANCHOR_TOPLEFT")
-	GameTooltip:SetText("Layerless LFG link")
+	GameTooltip:SetText("Layerless Bridge")
 	GameTooltip:AddLine("Shows cross-layer groups and players from Layerless LFG directly inside LFG Forever.", 1, 1, 1, true)
 	local ruleset = Listener.Ruleset()
 	if ruleset then
@@ -886,7 +886,7 @@ local function createToggle(frame)
 		label:SetPoint("LEFT", toggle, "RIGHT", 2, 0)
 	end
 	label:SetFontObject("GameFontNormalSmall")
-	label:SetText("Layerless LFG link")
+	label:SetText("Layerless Bridge")
 
 	toggle:SetScript("OnClick", function(btn)
 		local want = btn:GetChecked() and true or false
