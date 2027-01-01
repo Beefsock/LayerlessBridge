@@ -236,9 +236,11 @@ local function updateSettingsPanel()
 	local llfgOn = Listener.LayerlessEnabled()
 
 	local t = GetTime()
-	local started = Bridge.linkStart or 0
 	local heard = Listener.lastHeard or 0
-	local connecting = (not llfgOn) or ((t - started) < 3 and (t - heard) > 3)
+	-- "Connected" only once the link is proven by real traffic: Layerless LFG
+	-- enabled and another player heard from within the last 90s (peers
+	-- re-announce every ~60s). No fake timer.
+	local connecting = (not llfgOn) or ((t - heard) > 90)
 	settingsFrame._connecting = connecting
 	if not Bridge.Enabled() then
 		settingsFrame._connecting = false
@@ -257,7 +259,6 @@ local function updateSettingsPanel()
 	for code, b in pairs(settingsFrame.RulesetButtons) do
 		local selected = (ruleset == code and on)
 		b:SetEnabled(not selected)
-		if b.ActiveGlow then b.ActiveGlow:SetShown(ruleset == code) end
 	end
 end
 
@@ -358,16 +359,6 @@ local function buildSettingsFrame()
 		b:SetSize(btnW, 22)
 		b:SetPoint("TOPLEFT", ctrlBox, "TOPLEFT", 12 + (i - 1) * (btnW + 6), -26)
 		b:SetText(RULESETS[code])
-
-		local glow = b:CreateTexture(nil, "OVERLAY")
-		glow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
-		glow:SetBlendMode("ADD")
-		glow:SetVertexColor(0.76, 0.48, 1.0, 0.75)
-		glow:SetPoint("TOPLEFT", b, "TOPLEFT", -10, 8)
-		glow:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", 10, -8)
-		glow:Hide()
-		b.ActiveGlow = glow
-
 		b:SetScript("OnClick", function()
 			Bridge.SwitchRuleset(code)
 			updateSettingsPanel()

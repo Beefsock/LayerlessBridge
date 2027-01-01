@@ -26,6 +26,9 @@ local Listener = {
 	lastHeard = nil,
 	peers = {},
 	peerList = {},
+	pullListings = 0,
+	onRoster = nil,
+	recentPulls = {},
 	onChanged = function() end,
 }
 ns.Listener = Listener
@@ -297,6 +300,7 @@ local function onAddonMessage(prefix, text, chatType, sender)
 	local now, changed = GetTime(), false
 	Listener.lastHeard = now
 	Listener:AddPeer(sender)
+	if chatType == "WHISPER" and kind == "L" then Listener.pullListings = Listener.pullListings + #data end
 	if kind == "L" then
 		for _, l in ipairs(data) do
 			if chatType ~= "WHISPER" then
@@ -323,16 +327,32 @@ frame:SetScript("OnEvent", function(_, event, ...)
 			if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
 				pcall(C_ChatInfo.RegisterAddonMessagePrefix, PREFIX)
 			end
+			-- Hide chat output for our LayerlessLFG* channels: roster lists,
+			-- join/leave notices. Events still fire; only display is filtered.
+			local addFilter = ChatFrame_AddMessageEventFilter or (ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter)
+			if addFilter then
+				for _, ev in ipairs({ "CHAT_MSG_CHANNEL", "CHAT_MSG_CHANNEL_NOTICE",
+					"CHAT_MSG_CHANNEL_NOTICE_USER", "CHAT_MSG_CHANNEL_JOIN",
+					"CHAT_MSG_CHANNEL_LEAVE", "CHAT_MSG_CHANNEL_LIST" }) do
+					addFilter(ev, function(_, _, ...)
+						if isOurChannel(...) then return true end
+						return false
+					end)
+				end
+			end
 			-- Our "Q" pull pings whisper roster names; hide the "player not
 			-- found" spam for names that turn out to be stale, same as
 			-- Layerless LFG does for its own gossip peers.
 			local addFilter = ChatFrame_AddMessageEventFilter or (ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter)
-			local notFound = ERR_CHAT_PLAYER_NOT_FOUND_S
+			local notFound = ERR_CHAT_PLAYER_NOT_FOUND_S or ERR_CHAT_PLAYER_NOT_FOUND
 			if addFilter and type(notFound) == "string" then
 				local p = notFound:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"):gsub("%%%%s", "(.+)")
 				addFilter("CHAT_MSG_SYSTEM", function(_, _, msg)
 					local who = type(msg) == "string" and msg:match("^" .. p .. "$")
-					if who and Listener.peers[who] then return true end
+					if not who then return false end
+					who = who:gsub("%-.*$", "")
+					if Listener.peers[who] then return true end
+					if (Listener.recentPulls[who] or 0) > GetTime() - 15 then return true end
 					return false
 				end)
 			end
@@ -355,6 +375,7 @@ frame:SetScript("OnEvent", function(_, event, ...)
 					Listener:LearnName(n)
 					Listener:AddPeer(n)
 				end
+				if Listener.onRoster then Listener.onRoster() end
 			end
 		end
 	elseif event == "CHAT_MSG_CHANNEL_JOIN" or event == "CHAT_MSG_CHANNEL_LEAVE" then

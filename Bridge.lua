@@ -67,6 +67,16 @@ function Bridge.Enabled()
 	return db().enabled == true
 end
 
+-- Layerless LFG's slash handler prints "All layers on/off"; silence it.
+local function callLayerless(cmd)
+	if not (SlashCmdList and SlashCmdList.LAYERLESSLFG) then return end
+	local realPrint = print
+	print = function() end
+	local ok, err = pcall(SlashCmdList.LAYERLESSLFG, cmd)
+	print = realPrint
+	if not ok then error(err, 0) end
+end
+
 local function pullListings(count)
 	if not (C_ChatInfo and C_ChatInfo.SendAddonMessage) then return end
 	local peers = Listener:RosterNames()
@@ -75,9 +85,12 @@ local function pullListings(count)
 	for i = 1, count do
 		local j = math.random(i, #peers)
 		peers[i], peers[j] = peers[j], peers[i]
+		Listener.recentPulls[peers[i]] = GetTime()
 		pcall(C_ChatInfo.SendAddonMessage, "LLFG", "2Q", "WHISPER", peers[i])
 	end
 end
+
+Listener.onRoster = function() pullListings(8) end
 
 local function activateLayerless(code)
 	_G.LayerlessLFGDB = _G.LayerlessLFGDB or {}
@@ -86,17 +99,31 @@ local function activateLayerless(code)
 	if not Listener.LayerlessEnabled() then
 		_G.LayerlessLFGDB.enabled = false
 		if SlashCmdList and SlashCmdList.LAYERLESSLFG then
-			SlashCmdList.LAYERLESSLFG("on")
+			callLayerless("on")
 		else
 			_G.LayerlessLFGDB.enabled = true
 		end
 	end
 	Bridge.linkStart = GetTime()
+	-- Join the ruleset channel ourselves if needed and grab its roster, so
+	-- pull pings have peers even while Layerless LFG is still self-testing.
+	local chan = Listener.ChannelName()
+	if chan then
+		local id = GetChannelName and GetChannelName(chan)
+		if not (id and id > 0) and JoinTemporaryChannel then
+			pcall(JoinTemporaryChannel, chan)
+		end
+		C_Timer.After(1.5, function()
+			if ListChannelByName then pcall(ListChannelByName, chan) end
+		end)
+	end
 	if Bridge.pullTicker then Bridge.pullTicker:Cancel() Bridge.pullTicker = nil end
-	C_Timer.After(1, function() pullListings(3) end)
-	C_Timer.After(6, function() pullListings(3) end)
+	C_Timer.After(0.3, function() pullListings(8) end)
+	C_Timer.After(1.5, function() pullListings(8) end)
+	C_Timer.After(3, function() pullListings(8) end)
+	C_Timer.After(6, function() pullListings(5) end)
 	if C_Timer.NewTicker then
-		Bridge.pullTicker = C_Timer.NewTicker(20, function() pullListings(1) end)
+		Bridge.pullTicker = C_Timer.NewTicker(5, function() pullListings(3) end)
 	end
 	return true
 end
@@ -104,13 +131,15 @@ end
 local function deactivateLayerless()
 	Bridge.linkStart = nil
 	Listener.lastHeard = nil
+	local chan = Listener.ChannelName()
+	if chan and LeaveChannelByName then pcall(LeaveChannelByName, chan) end
 	if Bridge.pullTicker then
 		Bridge.pullTicker:Cancel()
 		Bridge.pullTicker = nil
 	end
 	if not Listener.LayerlessEnabled() then return end
 	if SlashCmdList and SlashCmdList.LAYERLESSLFG then
-		SlashCmdList.LAYERLESSLFG("off")
+		callLayerless("off")
 	elseif type(_G.LayerlessLFGDB) == "table" then
 		_G.LayerlessLFGDB.enabled = false
 	end
@@ -328,7 +357,28 @@ function Bridge:CollectRemote(localNames)
 			sig[#sig + 1] = l.key .. "@" .. math.floor(l.born or 0)
 		end
 	end
-	return groups, solos, table.concat(sig, ",")
+	local sigStr = table.concat(sig, ",")
+	if #groups > 0 or #solos > 0 then
+		Bridge.lastGoodRemote = { groups = groups, solos = solos, sig = sigStr }
+		return groups, solos, sigStr
+	end
+	-- A search or filter change can legitimately filter every remote listing
+	-- out; keep showing the last good set (minus anything since delisted or
+	-- expired) instead of flickering to zero until the next listener update.
+	local good = Bridge.lastGoodRemote
+	if good and Listener:Count() > 0 then
+		local g, s = {}, {}
+		for _, n in ipairs(good.groups) do
+			local l = n.lbBridgeRemote
+			if l and Listener.items[l.key] then g[#g + 1] = n end
+		end
+		for _, n in ipairs(good.solos) do
+			local l = n.lbBridgeRemote
+			if l and Listener.items[l.key] then s[#s + 1] = n end
+		end
+		if #g + #s > 0 then return g, s, good.sig end
+	end
+	return groups, solos, sigStr
 end
 
 -------------------------------------------------------- tooltip & menu ----
@@ -860,8 +910,6 @@ local function tryAttach()
 	scrollBox.SetDataProvider = function(self, provider, retain)
 		if Bridge.injected[provider] then return origSet(self, provider, retain) end
 		if (panel.SearchingSpinner and panel.SearchingSpinner:IsShown()) or panel.listingsHidden then
-			Bridge.lastLocal, Bridge.lastRemoteSig, Bridge.remoteCount = nil, nil, 0
-			Bridge:UpdateToggleLabel()
 			return origSet(self, provider, retain)
 		end
 		local localSnap = extractLocal(provider)
@@ -979,10 +1027,10 @@ SlashCmdList.LAYERLESSBRIDGE = function(msg)
 		local panel = frame and frame.Content and frame.Content.ListPanel
 		local scrollBox = panel and panel.ScrollBox
 		local view = scrollBox and scrollBox.GetView and scrollBox:GetView()
-		out(string.format("frame=%s panel=%s scrollBox=%s view=%s factory=%s peers=%d",
+		out(string.format("frame=%s panel=%s scrollBox=%s view=%s factory=%s peers=%d pulled=%d",
 			tostring(frame ~= nil), tostring(panel ~= nil), tostring(scrollBox ~= nil),
 			tostring(view ~= nil), tostring(view ~= nil and view.elementFactory ~= nil and view.SetElementFactory ~= nil),
-			#Listener:RosterNames()))
+			#Listener:RosterNames(), Listener.pullListings or 0))
 		out("/layerlessbridge on | off | list | minimap | settings")
 	end
 end
