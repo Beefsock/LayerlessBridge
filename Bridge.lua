@@ -92,21 +92,10 @@ end
 
 Listener.onRoster = function() pullListings(8) end
 
-local function activateLayerless(code)
-	_G.LayerlessLFGDB = _G.LayerlessLFGDB or {}
-	if code then _G.LayerlessLFGDB.ruleset = code end
-	if not _G.LayerlessLFGDB.ruleset then return false end
-	if not Listener.LayerlessEnabled() then
-		_G.LayerlessLFGDB.enabled = false
-		if SlashCmdList and SlashCmdList.LAYERLESSLFG then
-			callLayerless("on")
-		else
-			_G.LayerlessLFGDB.enabled = true
-		end
-	end
-	Bridge.linkStart = GetTime()
-	-- Join the ruleset channel ourselves if needed and grab its roster, so
-	-- pull pings have peers even while Layerless LFG is still self-testing.
+-- Join the ruleset channel ourselves if needed, grab its roster, and run the
+-- pull bursts + ticker. Idempotent: safe to call on every activation and on
+-- login when the link is already enabled.
+local function startPulls()
 	local chan = Listener.ChannelName()
 	if chan then
 		local id = GetChannelName and GetChannelName(chan)
@@ -123,8 +112,24 @@ local function activateLayerless(code)
 	C_Timer.After(3, function() pullListings(8) end)
 	C_Timer.After(6, function() pullListings(5) end)
 	if C_Timer.NewTicker then
-		Bridge.pullTicker = C_Timer.NewTicker(5, function() pullListings(3) end)
+		Bridge.pullTicker = C_Timer.NewTicker(3, function() pullListings(3) end)
 	end
+end
+
+local function activateLayerless(code)
+	_G.LayerlessLFGDB = _G.LayerlessLFGDB or {}
+	if code then _G.LayerlessLFGDB.ruleset = code end
+	if not _G.LayerlessLFGDB.ruleset then return false end
+	if not Listener.LayerlessEnabled() then
+		_G.LayerlessLFGDB.enabled = false
+		if SlashCmdList and SlashCmdList.LAYERLESSLFG then
+			callLayerless("on")
+		else
+			_G.LayerlessLFGDB.enabled = true
+		end
+	end
+	Bridge.linkStart = GetTime()
+	startPulls()
 	return true
 end
 
@@ -910,6 +915,11 @@ local function tryAttach()
 	scrollBox.SetDataProvider = function(self, provider, retain)
 		if Bridge.injected[provider] then return origSet(self, provider, retain) end
 		if (panel.SearchingSpinner and panel.SearchingSpinner:IsShown()) or panel.listingsHidden then
+			if panel.SearchingSpinner and panel.SearchingSpinner:IsShown()
+				and GetTime() - (Bridge.lastSearchPull or 0) > 8 then
+				Bridge.lastSearchPull = GetTime()
+				pullListings(5)
+			end
 			return origSet(self, provider, retain)
 		end
 		local localSnap = extractLocal(provider)
@@ -978,8 +988,12 @@ watch:SetScript("OnEvent", function(_, event, name)
 		_G.LFGBrowseFrame.lbBridgeHooked = true
 		_G.LFGBrowseFrame:HookScript("OnShow", hideBlizzardToggle)
 	end
-	if Bridge.Enabled() and Listener.Ruleset() and not Listener.LayerlessEnabled() then
-		C_Timer.After(1, activateLayerless)
+	if Bridge.Enabled() and Listener.Ruleset() then
+		if not Listener.LayerlessEnabled() then
+			C_Timer.After(1, activateLayerless)
+		else
+			startPulls()
+		end
 	end
 	if tryAttach() then return end
 	if not Bridge.watchTicker and C_Timer and C_Timer.NewTicker then
