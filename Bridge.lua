@@ -1031,9 +1031,7 @@ SlashCmdList.LAYERLESSBRIDGE = function(msg)
 		db().showMinimap = not db().showMinimap
 		if Bridge.UpdateMinimapVisibility then Bridge.UpdateMinimapVisibility() end
 		out("minimap button " .. (db().showMinimap and "shown" or "hidden") .. ".")
-	elseif msg == "settings" or msg == "config" then
-		if Bridge.ToggleSettings then Bridge.ToggleSettings() end
-	else
+	elseif msg == "status" then
 		local ruleset = Listener.Ruleset()
 		out(string.format("enabled=%s attached=%s llfg=%s ruleset=%s cached=%d shown=%d",
 			tostring(Bridge.Enabled()), tostring(Bridge.attached),
@@ -1047,7 +1045,9 @@ SlashCmdList.LAYERLESSBRIDGE = function(msg)
 			tostring(frame ~= nil), tostring(panel ~= nil), tostring(scrollBox ~= nil),
 			tostring(view ~= nil), tostring(view ~= nil and view.elementFactory ~= nil and view.SetElementFactory ~= nil),
 			#Listener:RosterNames(), Listener.pullListings or 0))
-		out("/layerlessbridge on | off | list | minimap | settings  (/lbs)")
+		out("/lbs | /lbs on | off | list | minimap | status")
+	else
+		if Bridge.ToggleSettings then Bridge.ToggleSettings() end
 	end
 end
 SlashCmdList.LAYERLESSBRIDGE3 = SlashCmdList.LAYERLESSBRIDGE
