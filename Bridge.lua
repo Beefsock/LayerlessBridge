@@ -368,11 +368,50 @@ function Bridge:CollectRemote(localNames)
 		Bridge.lastGoodRemote = { groups = groups, solos = solos, sig = sigStr }
 		return groups, solos, sigStr
 	end
-	-- A search or filter change can legitimately filter every remote listing
-	-- out; keep showing the last good set (minus anything since delisted or
-	-- expired) instead of flickering to zero until the next listener update.
+	-- A refresh can legitimately filter every remote listing out momentarily;
+	-- keep showing the last good set (minus anything since delisted or expired)
+	-- instead of flickering to zero. Never do this while the user has an
+	-- activity/category search selected — that would leak unrelated listings.
+	local filters = self.listPanel and self.listPanel.filters
+	local filterActive = false
+	if type(filters) == "table" then
+		local roles = filters.playerRoles
+		if type(roles) == "table" then
+			local anyRole = roles.tank or roles.healer or roles.dps
+			if anyRole and not (roles.tank and roles.healer and roles.dps) then filterActive = true end
+		end
+		local classes = filters.playerClasses
+		if type(classes) == "table" then
+			for _, checked in pairs(classes) do
+				if checked then filterActive = true break end
+			end
+		end
+		local levels = filters.playerLevels
+		if type(levels) == "table" and ((levels.min or 0) > 0 or (levels.max or 0) > 0) then filterActive = true end
+		local styles = filters.playstyles
+		if type(styles) == "table" and #PLAYSTYLE_KEYS > 0 then
+			local ticked = 0
+			for _, entry in ipairs(PLAYSTYLE_KEYS) do
+				if styles[entry.key] then ticked = ticked + 1 end
+			end
+			if ticked > 0 and ticked < #PLAYSTYLE_KEYS then filterActive = true end
+		end
+		local criteria = filters.groupFilters
+		if type(criteria) == "table" then
+			for _, rule in ipairs(GROUP_CRITERIA) do
+				if criteria[rule.field] then filterActive = true break end
+			end
+		end
+	end
+	local fp = self.filterPanel
+	local searchActive = false
+	if fp then
+		local sel = fp.selectedActivityIDs
+		if type(sel) == "table" and #sel > 0 then searchActive = true end
+		if (fp.selectedCategoryID or 0) > 0 then searchActive = true end
+	end
 	local good = Bridge.lastGoodRemote
-	if good and Listener:Count() > 0 then
+	if good and Listener:Count() > 0 and not (searchActive or filterActive) then
 		local g, s = {}, {}
 		for _, n in ipairs(good.groups) do
 			local l = n.lbBridgeRemote
