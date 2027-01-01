@@ -1010,6 +1010,7 @@ end)
 ------------------------------------------------------------------- slash --
 SLASH_LAYERLESSBRIDGE1 = "/layerlessbridge"
 SLASH_LAYERLESSBRIDGE2 = "/llfgbridge"
+SLASH_LAYERLESSBRIDGE3 = "/lbs"
 SlashCmdList.LAYERLESSBRIDGE = function(msg)
 	msg = (msg or ""):lower():gsub("^%s+", "")
 	local function out(...) print("|cffb48cffLayerless Bridge:|r", ...) end
@@ -1046,6 +1047,7 @@ SlashCmdList.LAYERLESSBRIDGE = function(msg)
 			tostring(frame ~= nil), tostring(panel ~= nil), tostring(scrollBox ~= nil),
 			tostring(view ~= nil), tostring(view ~= nil and view.elementFactory ~= nil and view.SetElementFactory ~= nil),
 			#Listener:RosterNames(), Listener.pullListings or 0))
-		out("/layerlessbridge on | off | list | minimap | settings")
+		out("/layerlessbridge on | off | list | minimap | settings  (/lbs)")
 	end
 end
+SlashCmdList.LAYERLESSBRIDGE3 = SlashCmdList.LAYERLESSBRIDGE
