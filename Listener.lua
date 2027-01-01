@@ -24,6 +24,8 @@ local Listener = {
 	localNames = {},
 	me = nil,
 	lastHeard = nil,
+	peers = {},
+	peerList = {},
 	onChanged = function() end,
 }
 ns.Listener = Listener
@@ -236,6 +238,27 @@ function Listener:Sorted()
 	return out
 end
 
+function Listener:RosterNames()
+	local out = {}
+	for _, n in ipairs(self.peerList) do out[#out + 1] = n end
+	return out
+end
+
+function Listener:AddPeer(name)
+	if type(name) ~= "string" or name == "" or name == self.me then return end
+	if self.peers[name] then return end
+	self.peers[name] = true
+	self.peerList[#self.peerList + 1] = name
+end
+
+function Listener:RemovePeer(name)
+	if not self.peers[name] then return end
+	self.peers[name] = nil
+	for i, n in ipairs(self.peerList) do
+		if n == name then table.remove(self.peerList, i) break end
+	end
+end
+
 function Listener:RefreshLocalNames()
 	local names = {}
 	if C_LFGList and C_LFGList.GetSearchResults and C_LFGList.GetSearchResultInfo then
@@ -267,6 +290,7 @@ local function onAddonMessage(prefix, text, chatType, sender)
 
 	local now, changed = GetTime(), false
 	Listener.lastHeard = now
+	Listener:AddPeer(sender)
 	if kind == "L" then
 		for _, l in ipairs(data) do
 			if chatType ~= "WHISPER" then
@@ -305,14 +329,25 @@ frame:SetScript("OnEvent", function(_, event, ...)
 		if isOurChannel(select(2, ...)) then
 			local listText = plain((...))
 			if type(listText) == "string" then
-				for _, n in ipairs(parseChannelList(listText)) do Listener:LearnName(n) end
+				Listener.peers, Listener.peerList = {}, {}
+				for _, n in ipairs(parseChannelList(listText)) do
+					Listener:LearnName(n)
+					Listener:AddPeer(n)
+				end
 			end
 		end
-	elseif event == "CHAT_MSG_CHANNEL_JOIN" then
+	elseif event == "CHAT_MSG_CHANNEL_JOIN" or event == "CHAT_MSG_CHANNEL_LEAVE" then
 		local _, sender = ...
 		if isOurChannel(select(3, ...)) then
 			sender = strip(sender)
-			if sender then Listener:LearnName(sender) end
+			if sender then
+				if event == "CHAT_MSG_CHANNEL_JOIN" then
+					Listener:LearnName(sender)
+					Listener:AddPeer(sender)
+				else
+					Listener:RemovePeer(sender)
+				end
+			end
 		end
 	elseif event == "LFG_LIST_SEARCH_RESULTS_RECEIVED" then
 		Listener:RefreshLocalNames()
@@ -322,7 +357,8 @@ end)
 
 for _, ev in ipairs({
 	"ADDON_LOADED", "PLAYER_ENTERING_WORLD", "CHAT_MSG_ADDON",
-	"CHAT_MSG_CHANNEL_LIST", "CHAT_MSG_CHANNEL_JOIN", "LFG_LIST_SEARCH_RESULTS_RECEIVED",
+	"CHAT_MSG_CHANNEL_LIST", "CHAT_MSG_CHANNEL_JOIN", "CHAT_MSG_CHANNEL_LEAVE",
+	"LFG_LIST_SEARCH_RESULTS_RECEIVED",
 }) do
 	pcall(frame.RegisterEvent, frame, ev)
 end

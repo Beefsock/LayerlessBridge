@@ -67,6 +67,18 @@ function Bridge.Enabled()
 	return db().enabled == true
 end
 
+local function pullListings(count)
+	if not (C_ChatInfo and C_ChatInfo.SendAddonMessage) then return end
+	local peers = Listener:RosterNames()
+	if #peers == 0 then return end
+	count = math.min(count or 3, #peers)
+	for i = 1, count do
+		local j = math.random(i, #peers)
+		peers[i], peers[j] = peers[j], peers[i]
+		pcall(C_ChatInfo.SendAddonMessage, "LLFG", "2Q", "WHISPER", peers[i])
+	end
+end
+
 local function activateLayerless(code)
 	_G.LayerlessLFGDB = _G.LayerlessLFGDB or {}
 	if code then _G.LayerlessLFGDB.ruleset = code end
@@ -80,11 +92,21 @@ local function activateLayerless(code)
 		end
 	end
 	Bridge.linkStart = GetTime()
+	if Bridge.pullTicker then Bridge.pullTicker:Cancel() Bridge.pullTicker = nil end
+	C_Timer.After(1, function() pullListings(3) end)
+	C_Timer.After(6, function() pullListings(3) end)
+	if C_Timer.NewTicker then
+		Bridge.pullTicker = C_Timer.NewTicker(20, function() pullListings(1) end)
+	end
 	return true
 end
 
 local function deactivateLayerless()
 	Bridge.linkStart = nil
+	if Bridge.pullTicker then
+		Bridge.pullTicker:Cancel()
+		Bridge.pullTicker = nil
+	end
 	if not Listener.LayerlessEnabled() then return end
 	if SlashCmdList and SlashCmdList.LAYERLESSLFG then
 		SlashCmdList.LAYERLESSLFG("off")
