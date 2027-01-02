@@ -370,10 +370,12 @@ local function buildSettingsFrame()
 	local openBtn = CreateFrame("Button", nil, content, "UIPanelButtonTemplate")
 	openBtn:SetSize(152, 24)
 	openBtn:SetPoint("BOTTOMLEFT", content, "BOTTOMLEFT", 12, 16)
-	openBtn:SetText("Open LFG Forever")
+	openBtn:SetText("Open LFG Finder")
 	openBtn:SetScript("OnClick", function()
 		if SlashCmdList and SlashCmdList.LFGFOREVER then
 			SlashCmdList.LFGFOREVER("")
+		elseif SlashCmdList and SlashCmdList.LFGHOWITSHOULDBEOPEN then
+			SlashCmdList.LFGHOWITSHOULDBEOPEN("")
 		end
 	end)
 
