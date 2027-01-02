@@ -765,10 +765,12 @@ end
 function Bridge:UpdateToggleLabel()
 	local on = Bridge.Enabled() and (Listener.LayerlessEnabled() or self.switching == true)
 	local count = self.remoteCount or 0
-	if self.toggleLabel then
-		self.toggleLabel:SetText((on and count > 0) and ("Layerless Bridge " .. COUNT_COLOR .. "+" .. count .. "|r") or "Layerless Bridge")
+	if self.badge then
+		self.badge:SetShown(on and count > 0)
 	end
-	if self.toggle then self.toggle:SetChecked(on) end
+	if self.badgeLabel then
+		self.badgeLabel:SetText("Layerless Bridge " .. COUNT_COLOR .. "+" .. count .. "|r")
+	end
 	if self.onStateChanged then self.onStateChanged() end
 end
 
@@ -872,40 +874,26 @@ local function showToggleTooltip(btn)
 	GameTooltip:Show()
 end
 
-local function createToggle(frame)
+local function createBadge(frame)
 	local content = frame.Content or frame
-	local toggle = CreateFrame("CheckButton", nil, content, "UICheckButtonTemplate")
-	toggle:SetSize(22, 22)
-	toggle:SetPoint("BOTTOMLEFT", content, "BOTTOMLEFT", 8, 3)
-	toggle:SetFrameLevel(content:GetFrameLevel() + 10)
-	toggle:SetChecked(Bridge.Enabled() and Listener.LayerlessEnabled())
+	local btn = CreateFrame("Button", nil, content)
+	btn:SetSize(220, 20)
+	btn:SetPoint("BOTTOMLEFT", content, "BOTTOMLEFT", 8, 6)
+	btn:SetFrameLevel(content:GetFrameLevel() + 10)
 
-	local label = toggle.Text or toggle.text
-	if not label then
-		label = toggle:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-		label:SetPoint("LEFT", toggle, "RIGHT", 2, 0)
-	end
-	label:SetFontObject("GameFontNormalSmall")
+	local label = btn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	label:SetPoint("LEFT", btn, "LEFT", 8, 0)
 	label:SetText("Layerless Bridge")
 
-	toggle:SetScript("OnClick", function(btn)
-		local want = btn:GetChecked() and true or false
-		if want then
-			btn:SetChecked(false)
-			askRuleset(btn)
-			return
-		end
-		db().enabled = false
-		deactivateLayerless()
-		playClick()
-		Bridge:UpdateToggleLabel()
-		Bridge:ApplyFromCache(true)
+	btn:SetScript("OnClick", function()
+		if Bridge.ToggleSettings then Bridge.ToggleSettings() end
 	end)
-	toggle:SetScript("OnEnter", showToggleTooltip)
-	toggle:SetScript("OnLeave", GameTooltip_Hide)
+	btn:SetScript("OnEnter", showToggleTooltip)
+	btn:SetScript("OnLeave", GameTooltip_Hide)
 
-	Bridge.toggle = toggle
-	Bridge.toggleLabel = label
+	Bridge.badge = btn
+	Bridge.badgeLabel = label
+	btn:Hide()
 end
 
 ------------------------------------------------------------------ attaching --
@@ -978,7 +966,7 @@ local function tryAttach()
 		return origSet(self, merged, retain)
 	end
 
-	createToggle(frame)
+	createBadge(frame)
 
 	frame:HookScript("OnShow", function()
 		if Bridge.lastLocal then Bridge:ApplyFromCache(true) else Bridge:UpdateToggleLabel() end
@@ -994,6 +982,7 @@ local function tryAttach()
 	return true
 end
 
+local tryAttachHiss, refreshHiss
 local refreshPending = false
 Listener.onChanged = function()
 	if refreshPending or not Bridge.attached or not (Bridge.frame and Bridge.frame:IsVisible()) then return end
@@ -1003,6 +992,7 @@ Listener.onChanged = function()
 		if Bridge.frame and Bridge.frame:IsVisible() and Bridge.lastLocal then
 			Bridge:ApplyFromCache(false)
 		end
+		refreshHiss()
 	end)
 end
 
@@ -1035,6 +1025,15 @@ watch:SetScript("OnEvent", function(_, event, name)
 			startPulls()
 		end
 	end
+	tryAttachHiss()
+	if _G.LFGEnhanced and not Bridge.hissAttached and not Bridge.hissTicker and C_Timer and C_Timer.NewTicker then
+		Bridge.hissTicker = C_Timer.NewTicker(0.5, function()
+			if tryAttachHiss() and Bridge.hissTicker then
+				Bridge.hissTicker:Cancel()
+				Bridge.hissTicker = nil
+			end
+		end)
+	end
 	if tryAttach() then return end
 	if not Bridge.watchTicker and C_Timer and C_Timer.NewTicker then
 		Bridge.watchTicker = C_Timer.NewTicker(0.25, function()
@@ -1045,6 +1044,249 @@ watch:SetScript("OnEvent", function(_, event, name)
 		end)
 	end
 end)
+
+---------------------------------------------------------------- HISS support --
+-- "LFG - How It Should Be" renders browse results through pane:SetListings
+-- with plain entry tables. We wrap that method on its groups/players panes
+-- and append fabricated entries built from our listener cache.
+
+local function hissRemoteId(l)
+	Bridge.remoteIDs = Bridge.remoteIDs or {}
+	local id = Bridge.remoteIDs[l.key]
+	if not id then
+		Bridge.remoteIDNext = (Bridge.remoteIDNext or 0) - 1
+		id = Bridge.remoteIDNext
+		Bridge.remoteIDs[l.key] = id
+	end
+	return id
+end
+
+local function hissEntry(l)
+	local isGroup = l.kind == "G"
+	local t, h, d = Listener.ParseRoles(l.roles)
+	local token = classToken(l.classID)
+	local className = select(1, GetClassInfo(l.classID or 0))
+	local level = (l.level or 0) > 0 and math.floor(l.level) or nil
+	local memberRoles = { TANK = t > 0, HEALER = h > 0, DAMAGER = d > 0 }
+	local member = {
+		name = l.name,
+		class = token,
+		className = className,
+		level = level,
+		isLeader = true,
+		roles = memberRoles,
+	}
+	local actName = activityName(l.activityID)
+	local numMembers = isGroup and math.max(2, tonumber(l.members) or 5) or 1
+	local info = getActivityInfo(l.activityID)
+	local capacity = info and info.maxNumPlayers
+	local entry = {
+		id = hissRemoteId(l),
+		lbBridgeRemote = l,
+		name = l.name,
+		isGroup = isGroup,
+		isDelisted = false,
+		hasSelf = false,
+		newPlayerFriendly = false,
+		age = math.max(0, math.floor(GetTime() - (l.born or GetTime()))),
+		numMembers = numMembers,
+		memberCount = isGroup and numMembers or nil,
+		title = "",
+		comment = "",
+		activities = { actName },
+		activity = actName,
+		activityIDs = { l.activityID },
+		level = level,
+		members = { member },
+		leader = member,
+		openings = { TANK = 1, HEALER = 1, DAMAGER = 1 },
+		_nativeCacheSafe = false,
+	}
+	local pname = getPlaystyleString(l.style)
+	if pname ~= "" then entry.playstyle = pname end
+	if (l.style or 0) > 0 then entry.playstyleID = l.style end
+	if isGroup then
+		entry.roleCounts = { TANK = t, HEALER = h, DAMAGER = d }
+		if capacity == 5 then entry.fivePlayerActivity = true
+		elseif capacity == 10 then entry.tenPlayerActivity = true
+		elseif capacity == 20 then entry.twentyPlayerActivity = true end
+	else
+		entry.class = token
+		entry.className = className
+		entry.roles = memberRoles
+		for i, r in ipairs({ "TANK", "HEALER", "DAMAGER" }) do
+			if memberRoles[r] then entry.role = i break end
+		end
+	end
+	return entry
+end
+
+local function mergeHissEntries(kindIsGroup, nativeList)
+	local addon = _G.LFGEnhanced
+	Bridge.hissCounts = Bridge.hissCounts or {}
+	if not (Bridge.Enabled() and Listener.LayerlessEnabled() and addon
+		and addon.MatchesBrowseActivity) then
+		Bridge.hissCounts[kindIsGroup and "g" or "p"] = 0
+		Bridge:UpdateHissBadge()
+		return nil
+	end
+	local seen = {}
+	for _, e in ipairs(nativeList or {}) do
+		if type(e) == "table" then
+			if e.name then seen[e.name] = true end
+			if e.leader and e.leader.name then seen[e.leader.name] = true end
+		end
+	end
+	local settings = _G.LFGEnhancedCharacterDB
+	local Filters = addon.Filters
+	local prepared = (Filters and Filters.Prepare and type(settings) == "table")
+		and Filters.Prepare(settings) or nil
+	local out = nil
+	for _, l in ipairs(Listener:Sorted()) do
+		if (l.kind == "G") == kindIsGroup
+			and l.name ~= Listener.me
+			and not seen[l.name]
+			and not (Listener.localNames and Listener.localNames[l.name])
+			and (l.src == "A" or l.reporter ~= Listener.me)
+		then
+			local ok, entry = pcall(hissEntry, l)
+			local passes = ok and entry ~= nil and addon.MatchesBrowseActivity(entry)
+			if passes and Filters and Filters.Matches and type(settings) == "table" then
+				local mok, m = pcall(Filters.Matches, entry, settings, prepared)
+				passes = mok and m == true
+			end
+			if passes then
+				out = out or {}
+				out[#out + 1] = entry
+			end
+		end
+	end
+	Bridge.hissCounts = Bridge.hissCounts or {}
+	Bridge.hissCounts[kindIsGroup and "g" or "p"] = out and #out or 0
+	Bridge:UpdateHissBadge()
+	if out then
+		Bridge.remoteCount = math.max(Bridge.remoteCount or 0, #out)
+		Bridge:UpdateToggleLabel()
+	end
+	return out
+end
+
+function Bridge:UpdateHissBadge()
+	local lbl = Bridge.hissBadge
+	if not lbl then return end
+	local n = (Bridge.hissCounts and (Bridge.hissCounts.g or 0) + (Bridge.hissCounts.p or 0)) or 0
+	lbl:SetShown(n > 0)
+	lbl:SetText("Layerless Bridge " .. COUNT_COLOR .. "+" .. n .. "|r")
+	local rc = Bridge.hissPanel and Bridge.hissPanel.resultCount
+	if rc and rc.GetStringWidth then
+		lbl:ClearAllPoints()
+		lbl:SetPoint("LEFT", rc, "LEFT", (rc:GetStringWidth() or 0) + 8, 0)
+	end
+end
+
+-- Rows are pooled frames; patch their OnClick once so remote entries whisper
+-- the player instead of running HISS's native C_LFGList actions on a fake ID.
+local function hookHissRows(pane)
+	local function scan(frame)
+		if not frame or frame.lbBridgeRowScanned then return end
+		frame.lbBridgeRowScanned = true
+		if frame.roleBar and frame.name and frame.GetScript then
+			local orig = frame.GetScript and frame:GetScript("OnClick")
+			if orig and not frame.lbBridgeClickHooked then
+				frame.lbBridgeClickHooked = true
+				frame:SetScript("OnClick", function(row, button, ...)
+					local e = row.entry
+					if e and e.lbBridgeRemote then
+						if button ~= "RightButton" and e.lbBridgeRemote.name then
+							ChatFrame_OpenChat(e.lbBridgeRemote.name)
+						end
+						return
+					end
+					return orig(row, button, ...)
+				end)
+			end
+			for _, btnName in ipairs({ "invite", "request" }) do
+				local btn = frame[btnName]
+				if btn and btn.GetScript and not btn.lbBridgeClickHooked then
+					local borig = btn:GetScript("OnClick")
+					if borig then
+						btn.lbBridgeClickHooked = true
+						btn:SetScript("OnClick", function(b, ...)
+							local row = b.GetParent and b:GetParent()
+							local e = row and row.entry
+							if e and e.lbBridgeRemote then
+								if e.lbBridgeRemote.name then ChatFrame_OpenChat(e.lbBridgeRemote.name) end
+								return
+							end
+							return borig(b, ...)
+						end)
+					end
+				end
+			end
+		end
+		for _, c in ipairs({ frame:GetChildren() }) do scan(c) end
+	end
+	scan(pane)
+end
+
+local function wrapHissPane(pane, isGroup)
+	if pane.lbBridgeWrapped then return end
+	pane.lbBridgeWrapped = true
+	local orig = pane.SetListings
+	pane.SetListings = function(self, list, resetScroll, titleOverride, hiddenCount, hideLevelColumn)
+		self.lbBridgeSetArgs = { list, resetScroll, titleOverride, hiddenCount, hideLevelColumn }
+		local ok, extra = pcall(mergeHissEntries, isGroup, list)
+		if not ok then extra = nil end
+		if extra then
+			local merged = {}
+			for i, e in ipairs(list or {}) do merged[i] = e end
+			for _, e in ipairs(extra) do merged[#merged + 1] = e end
+			list = merged
+		end
+		local he = _G.LFGEnhanced
+		if he and he.IsBrowseSearching and he.IsBrowseSearching()
+			and GetTime() - (Bridge.lastHissSearchPull or 0) > 8 then
+			Bridge.lastHissSearchPull = GetTime()
+			pullListings(5)
+		end
+		local ret = orig(self, list, resetScroll, titleOverride, hiddenCount, hideLevelColumn)
+		hookHissRows(self)
+		return ret
+	end
+end
+
+tryAttachHiss = function()
+	if Bridge.hissAttached or not _G.LFGEnhanced then return false end
+	local f = _G.LFGBrowseFrame
+	if not (f and f.GetChildren) then return false end
+	for _, child in ipairs({ f:GetChildren() }) do
+		local g, p = child.groups, child.players
+		if g and p and g.SetListings and p.SetListings then
+			wrapHissPane(g, true)
+			wrapHissPane(p, false)
+			Bridge.hissPanel = child
+			Bridge.hissAttached = true
+			if child.resultCount and not child.lbBridgeBadge then
+				local lbl = child:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+				lbl:SetJustifyH("LEFT")
+				child.lbBridgeBadge = lbl
+				Bridge.hissBadge = lbl
+				Bridge:UpdateHissBadge()
+			end
+			return true
+		end
+	end
+	return false
+end
+
+refreshHiss = function()
+	local panel = Bridge.hissPanel
+	if not (panel and panel.IsVisible and panel:IsVisible()) then return end
+	for _, pane in ipairs({ panel.groups, panel.players }) do
+		local args = pane and pane.lbBridgeSetArgs
+		if args then pane:SetListings(unpack(args)) end
+	end
+end
 
 ------------------------------------------------------------------- slash --
 SLASH_LAYERLESSBRIDGE1 = "/layerlessbridge"
@@ -1072,8 +1314,8 @@ SlashCmdList.LAYERLESSBRIDGE = function(msg)
 		out("minimap button " .. (db().showMinimap and "shown" or "hidden") .. ".")
 	elseif msg == "status" then
 		local ruleset = Listener.Ruleset()
-		out(string.format("enabled=%s attached=%s llfg=%s ruleset=%s cached=%d shown=%d",
-			tostring(Bridge.Enabled()), tostring(Bridge.attached),
+		out(string.format("enabled=%s attached=%s hiss=%s llfg=%s ruleset=%s cached=%d shown=%d",
+			tostring(Bridge.Enabled()), tostring(Bridge.attached), tostring(Bridge.hissAttached),
 			tostring(Listener.LayerlessEnabled()), tostring(ruleset and RULESETS[ruleset] or "none"),
 			Listener:Count(), Bridge.remoteCount or 0))
 		local frame = _G.LFGForeverFrame
